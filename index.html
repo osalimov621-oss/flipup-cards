@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlipUp</title>
+<style>
+  body { font-family: Georgia, serif; background: #eef2f7; color: #1d2433; max-width: 640px; margin: 0 auto; padding: 24px 16px; }
+  h1 { margin: 0 0 16px; color: #2b4c9b; }
+  h2 { margin: 24px 0 8px; font-size: 1.1rem; }
+  input { padding: 8px; border: 1px solid #aab4c6; border-radius: 6px; font: inherit; }
+  button { padding: 8px 12px; border: 0; border-radius: 6px; background: #2b4c9b; color: #fff; font: inherit; cursor: pointer; }
+  button.plain { background: #dfe5f1; color: #1d2433; }
+  button.danger { background: #b3362f; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #f2a900; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .row input { flex: 1; min-width: 140px; }
+  .box { background: #fff; border-radius: 8px; padding: 12px; margin-bottom: 8px; }
+  .deck { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .deck.active { outline: 3px solid #2b4c9b; }
+  .card-text { margin-bottom: 8px; }
+  .muted { color: #5b6577; }
+  /* study mode: the flip animation */
+  .scene { perspective: 800px; margin-bottom: 12px; }
+  .flipper { position: relative; height: 180px; transition: transform 0.6s; transform-style: preserve-3d; cursor: pointer; }
+  .flipper.flipped { transform: rotateY(180deg); }
+  .face { position: absolute; inset: 0; backface-visibility: hidden; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; border-radius: 12px; font-size: 1.4rem; background: #fff; border: 2px solid #2b4c9b; }
+  .face.back { transform: rotateY(180deg); background: #2b4c9b; color: #fff; }
+  @media (prefers-reduced-motion: reduce) { .flipper { transition: none; } }
+  /* phone friendly */
+  button { min-height: 44px; touch-action: manipulation; }
+  input { font-size: 16px; min-height: 44px; }  /* 16px stops iPhones zooming in */
+  .deck > span:last-child { display: flex; gap: 8px; }
+  .flipper:focus-visible { outline: 3px solid #f2a900; }
+  #answerBtns button { flex: 1 1 40%; }
+  @media (max-width: 480px) {
+    body { padding: 16px 12px; }
+    .row button, .row input { flex: 1 1 100%; }
+    #answerBtns button { flex: 1 1 40%; }
+    .deck { flex-wrap: wrap; }
+    .flipper { height: 150px; }
+    .face { font-size: 1.2rem; }
+  }
+</style>
+</head>
+<body>
+
+<h1>FlipUp</h1>
+<div class="row">
+  <button class="plain" onclick="openStats()">Statistics</button>
+  <button id="hardBtn" onclick="startHardest()">Study my hardest 5</button>
+</div>
+
+<!-- DECKS -->
+<div id="decksSection">
+<h2>Your decks</h2>
+<div class="row">
+  <input id="deckName" placeholder="New deck name">
+  <button onclick="addDeck()">Create deck</button>
+</div>
+<div id="decks"></div>
+</div>
+
+<!-- CARDS (shown after a deck is picked) -->
+<div id="cardSection" hidden>
+  <h2 id="deckTitle"></h2>
+  <p><button id="studyBtn" onclick="startStudy()">Study this deck</button></p>
+  <div class="row">
+    <input id="front" placeholder="Front (question)">
+    <input id="back" placeholder="Back (answer)">
+    <button id="saveBtn" onclick="saveCard()">Add card</button>
+    <button id="cancelBtn" class="plain" onclick="cancelEdit()" hidden>Cancel</button>
+  </div>
+  <div id="cards"></div>
+</div>
+
+<!-- STUDY MODE -->
+<div id="studySection" hidden>
+  <h2 id="studyTitle"></h2>
+  <p id="studyInfo" class="muted"></p>
+  <p class="muted">Keys: Space flips the card, 1 = I knew it, 2 = Again</p>
+  <div id="studyArea"></div>
+  <p><button class="plain" onclick="stopStudy()">Stop studying</button></p>
+</div>
+
+<!-- STATISTICS PAGE -->
+<div id="statsSection" hidden>
+  <h2>Statistics</h2>
+  <div id="statsArea"></div>
+  <p><button class="plain" onclick="closeStats()">Back to decks</button></p>
+</div>
+
+<script>
+  // ---- DATA ----
+  // decks looks like: [{ id: 1, name: "Spanish", cards: [{ id: 2, front: "hola", back: "hello" }] }]
+  let decks = JSON.parse(localStorage.getItem("flipupDecks")) || [];
+  let currentDeckId = null;   // which deck is open
+  let showStats = false;      // is the statistics page open?
+  let studyCards = [];        // cards chosen for the current study session
+  let studyName = "";         // title of the current study session
+  let studying = false;       // is study mode on?
+  let queue = [];             // cards left in this round
+  let knownCount = 0;         // cards answered "I knew it"
+  let editingCardId = null;   // which card is being edited (null = adding new)
+
+  function save() {
+    localStorage.setItem("flipupDecks", JSON.stringify(decks));
+  }
+
+  function newId() {
+    return Date.now() + Math.random();
+  }
+
+  // Stops text from being read as HTML
+  function esc(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  function currentDeck() {
+    return decks.find(d => d.id === currentDeckId);
+  }
+
+  // ---- DECKS ----
+  function addDeck() {
+    const input = document.getElementById("deckName");
+    const name = input.value.trim();
+    if (!name) return;
+    decks.push({ id: newId(), name: name, cards: [] });
+    input.value = "";
+    save();
+    render();
+  }
+
+  function openDeck(id) {
+    currentDeckId = id;
+    studying = false;
+    cancelEdit();
+  }
+
+  function deleteDeck(id) {
+    const deck = decks.find(d => d.id === id);
+    if (!confirm('Delete "' + deck.name + '" and its ' + deck.cards.length + ' cards? This cannot be undone.')) return;
+    decks = decks.filter(d => d.id !== id);
+    if (currentDeckId === id) { currentDeckId = null; studying = false; }
+    save();
+    render();
+  }
+
+  // ---- CARDS ----
+  function saveCard() {
+    const front = document.getElementById("front").value.trim();
+    const back = document.getElementById("back").value.trim();
+    if (!front || !back) return;
+    const deck = currentDeck();
+    if (editingCardId) {
+      const card = deck.cards.find(c => c.id === editingCardId);
+      card.front = front;
+      card.back = back;
+    } else {
+      deck.cards.push({ id: newId(), front: front, back: back });
+    }
+    save();
+    cancelEdit();
+  }
+
+  function editCard(id) {
+    const card = currentDeck().cards.find(c => c.id === id);
+    editingCardId = id;
+    document.getElementById("front").value = card.front;
+    document.getElementById("back").value = card.back;
+    render();
+    document.getElementById("front").focus();
+  }
+
+  function cancelEdit() {
+    editingCardId = null;
+    document.getElementById("front").value = "";
+    document.getElementById("back").value = "";
+    render();
+  }
+
+  function deleteCard(id) {
+    const deck = currentDeck();
+    deck.cards = deck.cards.filter(c => c.id !== id);
+    save();
+    render();
+  }
+
+  // ---- STUDY MODE ----
+  function beginStudy(cards, name) {
+    studyCards = cards;
+    studyName = name;
+    queue = [...cards].sort(() => Math.random() - 0.5); // shuffled copy
+    knownCount = 0;
+    studying = true;
+    showStats = false;
+    document.getElementById("studyTitle").textContent = name;
+    render();
+    renderStudy();
+  }
+
+  function startStudy() {
+    const deck = currentDeck();
+    beginStudy(deck.cards, "Studying " + deck.name);
+  }
+
+  function restartStudy() {
+    beginStudy(studyCards, studyName);
+  }
+
+  function startHardest() {
+    beginStudy(hardestCards(5).map(x => x.card), "Studying my hardest 5");
+  }
+
+  function stopStudy() {
+    studying = false;
+    render();
+  }
+
+  function flipCard() {
+    document.getElementById("flipper").classList.toggle("flipped");
+    document.getElementById("answerBtns").hidden = false;
+  }
+
+  function knewIt() {
+    queue.shift();          // card is done for this round
+    knownCount++;
+    renderStudy();
+  }
+
+  function again() {
+    queue[0].missed = (queue[0].missed || 0) + 1; // count the miss
+    save();
+    queue.push(queue.shift()); // card goes to the back of the line
+    renderStudy();
+  }
+
+  function renderStudy() {
+    const area = document.getElementById("studyArea");
+    document.getElementById("studyInfo").textContent = "Left in this round: " + queue.length + " | Knew it: " + knownCount;
+    if (queue.length === 0) {
+      area.innerHTML = '<div class="box"><strong>Round complete!</strong><p>You got through every card.</p><button onclick="restartStudy()">Study again</button></div>';
+      return;
+    }
+    const card = queue[0];
+    area.innerHTML = `
+      <div class="scene">
+        <div class="flipper" id="flipper" tabindex="0" role="button" aria-label="Flip card" onclick="flipCard()">
+          <div class="face">${esc(card.front)}</div>
+          <div class="face back">${esc(card.back)}</div>
+        </div>
+      </div>
+      <div class="row"><button class="plain" onclick="flipCard()">Flip card</button></div>
+      <div class="row" id="answerBtns" hidden>
+        <button onclick="knewIt()">I knew it (1)</button>
+        <button class="danger" onclick="again()">Again (2)</button>
+      </div>`;
+  }
+
+  // ---- KEYBOARD SHORTCUTS ----
+  document.addEventListener("keydown", function (event) {
+    const flipper = document.getElementById("flipper");
+    if (!studying || showStats || !flipper) return;   // only while a card is on screen
+    const tag = event.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+    const answerBtns = document.getElementById("answerBtns");
+    const answersVisible = !answerBtns.hidden;
+
+    // Space flips (a focused button already handles Space itself)
+    if (event.key === " " && tag !== "BUTTON") {
+      event.preventDefault();   // stops the page from scrolling
+      flipCard();
+    } else if (event.key === "Enter" && event.target === flipper) {
+      flipCard();
+    } else if (event.key === "1" && answersVisible) {
+      knewIt();
+    } else if (event.key === "2" && answersVisible) {
+      again();
+    }
+  });
+
+  // ---- STATISTICS ----
+  function allCards() {
+    return decks.flatMap(d => d.cards.map(c => ({ card: c, deck: d.name })));
+  }
+
+  // cards that were missed at least once, most missed first
+  function hardestCards(n) {
+    return allCards()
+      .filter(x => (x.card.missed || 0) > 0)
+      .sort((a, b) => b.card.missed - a.card.missed)
+      .slice(0, n);
+  }
+
+  function openStats() {
+    showStats = true;
+    studying = false;
+    render();
+  }
+
+  function closeStats() {
+    showStats = false;
+    render();
+  }
+
+  function renderStats() {
+    const all = allCards();
+    const totalMisses = all.reduce((sum, x) => sum + (x.card.missed || 0), 0);
+    const hard = hardestCards(10).map(x => `
+      <div class="box deck"><span>${esc(x.card.front)} <span class="muted">(${esc(x.deck)})</span></span><strong>${x.card.missed} missed</strong></div>`).join("")
+      || '<p class="muted">No missed cards yet. Press Again while studying and cards show up here.</p>';
+    const perDeck = decks.map(d => `
+      <div class="box deck"><strong>${esc(d.name)}</strong><span class="muted">${d.cards.length} cards | ${d.cards.reduce((s, c) => s + (c.missed || 0), 0)} misses</span></div>`).join("")
+      || '<p class="muted">No decks yet.</p>';
+    document.getElementById("statsArea").innerHTML = `
+      <div class="box"><strong>${decks.length}</strong> decks | <strong>${all.length}</strong> cards | <strong>${totalMisses}</strong> total misses</div>
+      <h2>Hardest cards</h2>${hard}
+      <h2>By deck</h2>${perDeck}`;
+  }
+
+  // ---- SHOW EVERYTHING ON THE PAGE ----
+  function render() {
+    // decks list
+    const decksDiv = document.getElementById("decks");
+    if (decks.length === 0) {
+      decksDiv.innerHTML = '<p class="muted">No decks yet. Create your first one above.</p>';
+    } else {
+      decksDiv.innerHTML = decks.map(d => `
+        <div class="box deck ${d.id === currentDeckId ? "active" : ""}">
+          <span><strong>${esc(d.name)}</strong> <span class="muted">(${d.cards.length} cards)</span></span>
+          <span>
+            <button class="plain" onclick="openDeck(${d.id})">Open</button>
+            <button class="danger" onclick="deleteDeck(${d.id})">Delete</button>
+          </span>
+        </div>`).join("");
+    }
+
+    // cards section
+    const deck = currentDeck();
+    document.getElementById("decksSection").hidden = showStats;
+    document.getElementById("cardSection").hidden = !deck || studying || showStats;
+    document.getElementById("studySection").hidden = !studying || showStats;
+    document.getElementById("statsSection").hidden = !showStats;
+    document.getElementById("hardBtn").hidden = hardestCards(5).length === 0;
+    if (showStats) renderStats();
+    if (!deck) return;
+
+    document.getElementById("deckTitle").textContent = "Cards in " + deck.name;
+    document.getElementById("studyBtn").hidden = deck.cards.length === 0;
+    document.getElementById("saveBtn").textContent = editingCardId ? "Save changes" : "Add card";
+    document.getElementById("cancelBtn").hidden = !editingCardId;
+
+    const cardsDiv = document.getElementById("cards");
+    if (deck.cards.length === 0) {
+      cardsDiv.innerHTML = '<p class="muted">No cards yet. Add a front and back above.</p>';
+    } else {
+      cardsDiv.innerHTML = deck.cards.map(c => `
+        <div class="box">
+          <div class="card-text"><strong>${esc(c.front)}</strong><br>${esc(c.back)}</div>
+          <button class="plain" onclick="editCard(${c.id})">Edit</button>
+          <button class="danger" onclick="deleteCard(${c.id})">Delete</button>
+        </div>`).join("");
+    }
+  }
+
+  render();
+</script>
+</body>
+</html>
